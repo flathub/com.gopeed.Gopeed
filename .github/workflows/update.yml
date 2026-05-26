@@ -74,11 +74,10 @@ jobs:
         working-directory: flatpak-flutter/com.gopeed.Gopeed
         run: git submodule update --remote
 
-      - name: Update flatpak manifest
+      - name: Update flatpak manifest and metainfo
         working-directory: flatpak-flutter/com.gopeed.Gopeed
         run: |
           flatpak run org.flathub.flatpak-external-data-checker flatpak-flutter.yaml --edit
-          flatpak run org.flathub.flatpak-external-data-checker com.gopeed.Gopeed.yaml --edit
           rm -r generated/
 
       - name: Regenerate pub source
