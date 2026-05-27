@@ -83,4 +83,4 @@ modules:
       - go.mod.yml
       - generated/sources/pubspec.json
     modules:
-      - generated/modules/flutter-sdk-3.41.5.json
+      - generated/modules/flutter-sdk-3.41.9.json
