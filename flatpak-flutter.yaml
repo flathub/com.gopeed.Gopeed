@@ -80,8 +80,8 @@ modules:
     sources:
       - type: git
         url: https://github.com/GopeedLab/gopeed.git
-        tag: v1.9.3
-        commit: a5cd53f94c18ac65add684b1113fa5f0b47cc4da
+        tag: v2.0.0
+        commit: 80049500b27232b39574ff95db58e17186cfaec4
         x-checker-data:
           type: git
           tag-pattern: ^v([\d.]+)$
