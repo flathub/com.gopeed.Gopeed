@@ -60,6 +60,9 @@ modules:
       prepend-ld-library-path: /usr/lib/sdk/llvm20/lib
       env:
         PUB_CACHE: /run/build/Gopeed/.pub-cache
+        # The sandboxed build has no network: use the Go toolchain shipped by the
+        # golang SDK extension instead of downloading the one named in go.mod.
+        GOTOOLCHAIN: local
     build-commands:
       - go build -mod=vendor -tags nosqlite -ldflags="-w -s -X github.com/GopeedLab/gopeed/pkg/base.Version=$(grep
         '^version:' ui/flutter/pubspec.yaml | cut -d ' ' -f 2 | cut -d '+' -f 1)"
