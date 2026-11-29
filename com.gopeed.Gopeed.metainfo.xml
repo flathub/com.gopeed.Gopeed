@@ -16,18 +16,21 @@
   <description>
     <p>Notice: If using the browser extension, please use Remote Download in the settings of the browser extension.</p>
     <p xml:lang="zh_CN">Notice: 如果使用浏览器扩展，请在浏览器扩展的设置中使用远程下载。</p>
-    <p>Gopeed (full name Go Speed), a high-speed downloader developed by Golang + Flutter, supports (HTTP, BitTorrent, Magnet) protocol, and supports all platforms. In addition to basic download functions, Gopeed is also a highly customizable downloader that supports implementing more features through integration with APIs or installation and development of extensions.</p>
-    <p xml:lang="zh_CN">Gopeed（全称 Go Speed），是一款由Golang+Flutter开发的高速下载器，支持（HTTP、BitTorrent、Magnet）协议下载，并且支持全平台使用。除了基本的下载功能外，Gopeed 还是一款高度可定制化的下载器，支持通过对接APIs或者安装和开发扩展来实现更多的功能。</p>
+    <p>Gopeed (full name Go Speed), a high-speed downloader developed by Golang + Flutter, supports HTTP, FTP, HLS (M3U8), BitTorrent, Magnet and ed2k protocols, and supports all platforms. In addition to basic download functions, Gopeed is also a highly customizable downloader that supports implementing more features through integration with APIs or installation and development of extensions.</p>
+    <p xml:lang="zh_CN">Gopeed（全称 Go Speed），是一款由Golang+Flutter开发的高速下载器，支持 HTTP、FTP、HLS（M3U8）、BitTorrent、磁力链接和 ed2k 协议下载，并且支持全平台使用。除了基本的下载功能外，Gopeed 还是一款高度可定制化的下载器，支持通过对接APIs或者安装和开发扩展来实现更多的功能。</p>
   </description>
   <screenshots>
     <screenshot type="default">
       <caption>ui</caption>
-      <image type="source">https://raw.githubusercontent.com/GopeedLab/gopeed/v1.0.0/_docs/img/ui-demo.png</image>
+      <image type="source">https://raw.githubusercontent.com/GopeedLab/gopeed/v2.0.0/_docs/img/ui-demo.png</image>
     </screenshot>
   </screenshots>
   <releases>
-    <release version="1.9.3" date="2026-03-18">
-      <description></description>
+    <release version="2.0.0" date="2026-11-25">
+      <description>
+        <p>Gopeed 2.0.0 is a major release with a redesigned UI, desktop multi-window support, FTP and HLS (M3U8) downloads, an enhanced extension engine with built-in FFmpeg, task groups and automatic folder categorization, and AI integration through MCP.</p>
+        <p xml:lang="zh_CN">Gopeed 2.0.0 是一个重大版本更新：全新界面设计、桌面多窗口支持、新增 FTP 和 HLS（M3U8）下载、增强的扩展引擎（内置 FFmpeg）、任务分组与目录自动分类，以及通过 MCP 接入 AI 助手。</p>
+      </description>
     </release>
   </releases>
   <content_rating type="oars-1.1"/>
