@@ -1,14 +1,11 @@
 # This file is used to generate flutter sources
 # https://github.com/TheAppgineer/flatpak-flutter
 app-id: com.gopeed.Gopeed
-# Gopeed 2.0 links libgopeed.so against WebKitGTK, which the freedesktop runtime
-# does not ship. GNOME 50 is built on the freedesktop 25.08 SDK, so the SDK
-# extensions are resolved to their 25.08 branches.
 runtime: org.gnome.Platform
-runtime-version: '50'
+runtime-version: '51'
 sdk: org.gnome.Sdk
 sdk-extensions:
-  - org.freedesktop.Sdk.Extension.llvm20
+  - org.freedesktop.Sdk.Extension.llvm23
   - org.freedesktop.Sdk.Extension.golang
 command: gopeed
 finish-args:
@@ -59,13 +56,10 @@ modules:
             BUNDLE_PATH: ui/flutter/build/linux/arm64/release/bundle
       build-args:
         - --share=network
-      append-path: /usr/lib/sdk/llvm20/bin:/usr/lib/sdk/golang/bin:/run/build/Gopeed/flutter/bin
-      prepend-ld-library-path: /usr/lib/sdk/llvm20/lib
+      append-path: /usr/lib/sdk/llvm23/bin:/usr/lib/sdk/golang/bin:/run/build/Gopeed/flutter/bin
+      prepend-ld-library-path: /usr/lib/sdk/llvm23/lib
       env:
         PUB_CACHE: /run/build/Gopeed/.pub-cache
-        # The sandboxed build has no network: use the Go toolchain shipped by the
-        # golang SDK extension instead of downloading the one named in go.mod.
-        GOTOOLCHAIN: local
     build-commands:
       - go build -mod=vendor -tags nosqlite -ldflags="-w -s -X github.com/GopeedLab/gopeed/pkg/base.Version=$(grep
         '^version:' ui/flutter/pubspec.yaml | cut -d ' ' -f 2 | cut -d '+' -f 1)"
