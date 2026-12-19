@@ -70,6 +70,8 @@ modules:
           type: git
           tag-pattern: ^v([\d.]+)$
           is-main-source: true
+      - type: patch
+        path: avoid-native-Flutter-child-windows.patch
       - type: file
         path: com.gopeed.Gopeed.metainfo.xml
       - go.mod.yml
