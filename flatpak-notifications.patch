@@ -1,0 +1,673 @@
+Backport GopeedLab/gopeed#1824 (80e47688) and #1846 (1760899f) to v2.0.0.
+Apply after the Linux child window patch. Drop when updating to an upstream release containing both fixes.
+
+diff --git a/ui/flutter/lib/app/application/app_notification_controller.dart b/ui/flutter/lib/app/application/app_notification_controller.dart
+index 55bd0691..fb533eb0 100644
+--- a/ui/flutter/lib/app/application/app_notification_controller.dart
++++ b/ui/flutter/lib/app/application/app_notification_controller.dart
+@@ -18,6 +18,7 @@ import '../../l10n/l10n.dart';
+ import '../../util/log_util.dart';
+ import '../../util/util.dart';
+ import 'app_runtime_controller.dart';
++import 'flatpak_notifications.dart';
+ 
+ final appNotificationControllerProvider = AsyncNotifierProvider<AppNotificationController, AppNotificationState>(
+   AppNotificationController.new,
+@@ -69,7 +70,7 @@ class AppNotificationState {
+ }
+ 
+ class AppNotificationController extends AsyncNotifier<AppNotificationState> {
+-  final FlutterLocalNotificationsPlugin _plugin = FlutterLocalNotificationsPlugin();
++  late final FlutterLocalNotificationsPlugin _plugin = FlutterLocalNotificationsPlugin();
+   StreamSubscription<TaskEvent>? _taskEventSubscription;
+   var _notificationId = 0;
+ 
+@@ -82,10 +83,14 @@ class AppNotificationController extends AsyncNotifier<AppNotificationState> {
+     if (runtime == null || kIsWeb || !Util.isDesktop()) {
+       return const AppNotificationState();
+     }
+-    await _initNotifications(
+-      appLocalizationsFor(runtime.downloaderConfig.extra.locale),
+-      requestPermissions: runtime.downloaderConfig.extra.desktopNotification,
+-    );
++    try {
++      await _initNotifications(
++        appLocalizationsFor(runtime.downloaderConfig.extra.locale),
++        requestPermissions: runtime.downloaderConfig.extra.desktopNotification,
++      );
++    } catch (error, stackTrace) {
++      logger.w('initialize notifications failed', error, stackTrace);
++    }
+     _listenTaskEvents();
+     ref.onDispose(() {
+       unawaited(_taskEventSubscription?.cancel());
+@@ -94,6 +99,7 @@ class AppNotificationController extends AsyncNotifier<AppNotificationState> {
+   }
+ 
+   Future<void> _initNotifications(AppLocalizations locale, {required bool requestPermissions}) async {
++    if (ref.read(flatpakNotificationsProvider) != null) return;
+     // The runtime is watched, so enabling notifications in settings also
+     // requests authorization. macOS remembers previously granted/denied access.
+     final openFileAction = DarwinNotificationAction.plain(_openFileAction, locale.openFile);
+@@ -153,27 +159,31 @@ class AppNotificationController extends AsyncNotifier<AppNotificationState> {
+   void _listenTaskEvents() {
+     _taskEventSubscription?.cancel();
+     _taskEventSubscription = taskEvents.listen((event) async {
+-      final runtime = ref.read(appRuntimeControllerProvider).value;
+-      if (runtime?.downloaderConfig.extra.desktopNotification == false) return;
+-      final locale = appLocalizationsFor(runtime?.downloaderConfig.extra.locale ?? '');
+-      switch (event.type) {
+-        case TaskEventType.done:
+-          await _showNotification(
+-            locale: locale,
+-            title: locale.notificationTaskDone,
+-            body: event.name,
+-            taskId: event.taskId,
+-            withActions: true,
+-          );
+-        case TaskEventType.error:
+-          // A failed download has no usable output to open, so no buttons.
+-          await _showNotification(
+-            locale: locale,
+-            title: locale.notificationTaskError,
+-            body: event.name,
+-            taskId: event.taskId,
+-            withActions: false,
+-          );
++      try {
++        final runtime = ref.read(appRuntimeControllerProvider).value;
++        if (runtime?.downloaderConfig.extra.desktopNotification == false) return;
++        final locale = appLocalizationsFor(runtime?.downloaderConfig.extra.locale ?? '');
++        switch (event.type) {
++          case TaskEventType.done:
++            await _showNotification(
++              locale: locale,
++              title: locale.notificationTaskDone,
++              body: event.name,
++              taskId: event.taskId,
++              withActions: true,
++            );
++          case TaskEventType.error:
++            // A failed download has no usable output to open, so no buttons.
++            await _showNotification(
++              locale: locale,
++              title: locale.notificationTaskError,
++              body: event.name,
++              taskId: event.taskId,
++              withActions: false,
++            );
++        }
++      } catch (error, stackTrace) {
++        logger.w('handle task notification event failed (taskId=${event.taskId})', error, stackTrace);
+       }
+     });
+   }
+@@ -185,33 +195,47 @@ class AppNotificationController extends AsyncNotifier<AppNotificationState> {
+     required String taskId,
+     required bool withActions,
+   }) async {
+-    final target = withActions ? await resolveTaskTarget(taskId) : null;
+-    final payload = target == null ? '' : jsonEncode({'path': target.path});
+-    final details = NotificationDetails(
+-      macOS: DarwinNotificationDetails(
+-        categoryIdentifier: switch (target) {
+-          null => null,
+-          _ when target.canOpenFile => _categoryDoneSingleFile,
+-          _ => _categoryDoneFolder,
+-        },
+-      ),
+-      linux: LinuxNotificationDetails(
+-        actions: [
+-          if (target != null && target.canOpenFile)
+-            LinuxNotificationAction(key: _openFileAction, label: locale.openFile),
+-          if (target != null) LinuxNotificationAction(key: _openFolderAction, label: locale.openFolder),
+-        ],
+-      ),
+-      windows: WindowsNotificationDetails(
+-        actions: [
+-          if (target != null && target.canOpenFile)
+-            WindowsAction(content: locale.openFile, arguments: NotificationActionSpec(id: _openFileAction, path: target.path).encode()),
+-          if (target != null)
+-            WindowsAction(content: locale.openFolder, arguments: NotificationActionSpec(id: _openFolderAction, path: target.path).encode()),
+-        ],
+-      ),
+-    );
+-    await _plugin.show(id: _notificationId++, title: title, body: body, notificationDetails: details, payload: payload);
++    try {
++      final target = withActions ? await resolveTaskTarget(taskId) : null;
++      final payload = target == null ? '' : jsonEncode({'path': target.path});
++      final linuxActions = [
++        if (target != null && target.canOpenFile)
++          LinuxNotificationAction(key: _openFileAction, label: locale.openFile),
++        if (target != null) LinuxNotificationAction(key: _openFolderAction, label: locale.openFolder),
++      ];
++      final portal = ref.read(flatpakNotificationsProvider);
++      if (portal != null) {
++        await portal.show(
++          title: title,
++          body: body,
++          payload: payload,
++          actions: linuxActions,
++          onResponse: _onNotificationResponse,
++        );
++        return;
++      }
++      final details = NotificationDetails(
++        macOS: DarwinNotificationDetails(
++          categoryIdentifier: switch (target) {
++            null => null,
++            _ when target.canOpenFile => _categoryDoneSingleFile,
++            _ => _categoryDoneFolder,
++          },
++        ),
++        linux: LinuxNotificationDetails(actions: linuxActions),
++        windows: WindowsNotificationDetails(
++          actions: [
++            if (target != null && target.canOpenFile)
++              WindowsAction(content: locale.openFile, arguments: NotificationActionSpec(id: _openFileAction, path: target.path).encode()),
++            if (target != null)
++              WindowsAction(content: locale.openFolder, arguments: NotificationActionSpec(id: _openFolderAction, path: target.path).encode()),
++          ],
++        ),
++      );
++      await _plugin.show(id: _notificationId++, title: title, body: body, notificationDetails: details, payload: payload);
++    } catch (error, stackTrace) {
++      logger.w('show notification failed (taskId=$taskId)', error, stackTrace);
++    }
+   }
+ 
+   /// Resolves the download target a done task event points at, following the
+diff --git a/ui/flutter/lib/app/application/app_platform_controller.dart b/ui/flutter/lib/app/application/app_platform_controller.dart
+index 4fd6cc0f..9916f5dc 100644
+--- a/ui/flutter/lib/app/application/app_platform_controller.dart
++++ b/ui/flutter/lib/app/application/app_platform_controller.dart
+@@ -160,7 +160,7 @@ class AppPlatformController extends AsyncNotifier<AppPlatformState> with WindowL
+       await trayManager.setIcon('assets/tray_icon/icon.ico');
+     } else if (Util.isMacos()) {
+       await trayManager.setIcon('assets/tray_icon/icon_mac.png', isTemplate: true);
+-    } else if (Platform.environment.containsKey('FLATPAK_ID') || Platform.environment.containsKey('SNAP')) {
++    } else if (Util.isFlatpak() || Platform.environment.containsKey('SNAP')) {
+       await trayManager.setIcon('com.gopeed.Gopeed');
+     } else {
+       await trayManager.setIcon('assets/tray_icon/icon.png');
+@@ -231,6 +231,9 @@ class AppPlatformController extends AsyncNotifier<AppPlatformState> with WindowL
+   }
+ 
+   Future<void> _initDesktopIntegrations() async {
++    // Flatpak exports its desktop entry. Browser hosts and the native updater
++    // need to run outside the application sandbox.
++    if (Util.isFlatpak()) return;
+     try {
+       registerUrlScheme('gopeed');
+       final runtime = ref.read(appRuntimeControllerProvider).value;
+@@ -260,14 +263,13 @@ class AppPlatformController extends AsyncNotifier<AppPlatformState> with WindowL
+   }
+ 
+   Future<void> _initLaunchAtStartup() async {
+-    if (!Util.isWindows() && !Util.isLinux()) {
+-      return;
+-    }
++    if (!(Util.isWindows() || Util.isLinux()) || Util.isFlatpak()) return;
+     launchAtStartup.setup(appName: packageInfo.appName, appPath: Platform.resolvedExecutable, args: const ['--hidden']);
+     _launchAtStartup = await launchAtStartup.isEnabled();
+   }
+ 
+   Future<void> setLaunchAtStartup(bool enabled) async {
++    if (Util.isFlatpak()) return;
+     if (!Util.isWindows() && !Util.isLinux()) {
+       return;
+     }
+diff --git a/ui/flutter/lib/app/application/flatpak_notifications.dart b/ui/flutter/lib/app/application/flatpak_notifications.dart
+new file mode 100644
+index 00000000..660e0aeb
+--- /dev/null
++++ b/ui/flutter/lib/app/application/flatpak_notifications.dart
+@@ -0,0 +1,98 @@
++import 'dart:async';
++
++import 'package:flutter_local_notifications/flutter_local_notifications.dart';
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++import 'package:xdg_desktop_portal/xdg_desktop_portal.dart';
++
++import '../../util/log_util.dart';
++import '../../util/updater.dart';
++import '../../util/util.dart';
++
++const _defaultAction = 'default';
++
++final flatpakNotificationsProvider = Provider<FlatpakNotifications?>((ref) {
++  if (!Util.isLinux() || updateChannel != UpdateChannel.linuxFlathub) return null;
++  final notifications = FlatpakNotifications(XdgDesktopPortalClient.new);
++  ref.onDispose(() => unawaited(notifications.close()));
++  return notifications;
++});
++
++/// The portal returns an ID and action, without the plugin's path payload.
++/// Keep paths local and bound the cache since dismissals aren't signalled.
++class FlatpakNotifications {
++  FlatpakNotifications(this._createClient);
++
++  final XdgDesktopPortalClient Function() _createClient;
++  XdgDesktopPortalClient? _client;
++  final _pending =
++      <
++        String,
++        ({String payload, Map<String, String> actionKeys, Future<void> Function(NotificationResponse) onResponse})
++      >{};
++  StreamSubscription<XdgNotificationActionInvokedEvent>? _subscription;
++  final _session = DateTime.now().microsecondsSinceEpoch;
++  int _nextId = 0;
++
++  Future<void> show({
++    required String title,
++    required String body,
++    required String payload,
++    required List<LinuxNotificationAction> actions,
++    required Future<void> Function(NotificationResponse) onResponse,
++  }) async {
++    final portal = (_client ??= _createClient()).notification;
++    _subscription ??= portal.actionInvoked.listen(
++      (event) async {
++        final pending = _pending[event.id];
++        if (pending == null) return;
++        final actionKey = pending.actionKeys[event.action];
++        if (actionKey == null) return;
++        _pending.remove(event.id);
++        try {
++          await pending.onResponse(
++            NotificationResponse(
++              notificationResponseType: event.action == _defaultAction
++                  ? NotificationResponseType.selectedNotification
++                  : NotificationResponseType.selectedNotificationAction,
++              actionId: actionKey,
++              payload: pending.payload,
++            ),
++          );
++        } catch (error, stackTrace) {
++          logger.w('handle portal notification action failed', error, stackTrace);
++        }
++      },
++      onError: (Object error, StackTrace stackTrace) {
++        logger.w('listen for portal notification actions failed', error, stackTrace);
++      },
++    );
++
++    final id = 'gopeed-$_session-${_nextId++}';
++    final buttons = <XdgNotificationButton>[];
++    final actionKeys = {_defaultAction: _defaultAction};
++    for (final action in actions) {
++      // GTK's GAction names permit hyphens. Keep the controller's existing keys
++      // local and only accept the action names sent with this notification.
++      final portalAction = action.key.replaceAll('_', '-');
++      actionKeys[portalAction] = action.key;
++      buttons.add(XdgNotificationButton(label: action.label, action: portalAction));
++    }
++    _pending[id] = (payload: payload, actionKeys: actionKeys, onResponse: onResponse);
++    if (_pending.length > 256) _pending.remove(_pending.keys.first);
++    try {
++      await portal.addNotification(id, title: title, body: body, defaultAction: _defaultAction, buttons: buttons);
++    } catch (_) {
++      _pending.remove(id);
++      rethrow;
++    }
++  }
++
++  Future<void> close() async {
++    _pending.clear();
++    try {
++      await _subscription?.cancel();
++    } finally {
++      await _client?.close();
++    }
++  }
++}
+diff --git a/ui/flutter/lib/core/utils/file_explorer_native.dart b/ui/flutter/lib/core/utils/file_explorer_native.dart
+index 715d7fb5..bc498796 100644
+--- a/ui/flutter/lib/core/utils/file_explorer_native.dart
++++ b/ui/flutter/lib/core/utils/file_explorer_native.dart
+@@ -4,11 +4,14 @@ import 'package:open_dir/open_dir.dart';
+ import 'package:open_filex/open_filex.dart';
+ import 'package:path/path.dart' as path;
+ 
++import '../../util/util.dart';
++
+ Future<bool> open(String filePath) async {
+   try {
+     if (!await FileSystemEntity.isFile(filePath) && !await FileSystemEntity.isDirectory(filePath)) {
+       return false;
+     }
++    if (Util.isFlatpak()) return await _openWithPortal(filePath);
+     final result = await OpenFilex.open(filePath);
+     return result.type == ResultType.done;
+   } catch (_) {
+@@ -22,23 +25,26 @@ Future<bool> reveal(String filePath) async {
+       return false;
+     }
+ 
+-    if (await FileSystemEntity.isFile(filePath)) {
+-      return await OpenDir().openNativeDir(
+-            path: path.dirname(filePath),
+-            highlightedFileName: path.basename(filePath),
+-          ) ??
+-          false;
+-    }
+-    if (await FileSystemEntity.isDirectory(filePath)) {
+-      return await OpenDir().openNativeDir(path: filePath) ?? false;
+-    }
++    if (await FileSystemEntity.isDirectory(filePath)) return await _openDirectory(filePath);
+ 
+     final parentPath = path.dirname(filePath);
+-    if (await FileSystemEntity.isDirectory(parentPath)) {
+-      return await OpenDir().openNativeDir(path: parentPath) ?? false;
+-    }
+-    return false;
++    if (!await FileSystemEntity.isDirectory(parentPath)) return false;
++    return await _openDirectory(
++      parentPath,
++      highlightedFileName: await FileSystemEntity.isFile(filePath) ? path.basename(filePath) : null,
++    );
+   } catch (_) {
+     return false;
+   }
+ }
++
++Future<bool> _openDirectory(String directory, {String? highlightedFileName}) async {
++  // Flatpak's xdg-open forwards the directory to the OpenURI portal.
++  if (Util.isFlatpak()) return _openWithPortal(directory);
++  return await OpenDir().openNativeDir(path: directory, highlightedFileName: highlightedFileName) ?? false;
++}
++
++Future<bool> _openWithPortal(String localPath) async {
++  final result = await Process.run('xdg-open', [path.absolute(localPath)]);
++  return result.exitCode == 0;
++}
+diff --git a/ui/flutter/lib/features/settings/presentation/pages/settings_page.dart b/ui/flutter/lib/features/settings/presentation/pages/settings_page.dart
+index 1cb12bab..c011a399 100644
+--- a/ui/flutter/lib/features/settings/presentation/pages/settings_page.dart
++++ b/ui/flutter/lib/features/settings/presentation/pages/settings_page.dart
+@@ -345,12 +345,13 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
+               title: context.l10n.general,
+               child: _SettingsGroup(
+                 children: [
+-                  SettingsItem(
+-                    title: context.l10n.browserExtension,
+-                    subtitle: context.l10n.browserExtensionDescription,
+-                    child: _BrowserExtensionLinks(onOpen: _openBrowserExtension),
+-                  ),
+-                  if (Util.isWindows() || Util.isLinux())
++                  if (!Util.isFlatpak())
++                    SettingsItem(
++                      title: context.l10n.browserExtension,
++                      subtitle: context.l10n.browserExtensionDescription,
++                      child: _BrowserExtensionLinks(onOpen: _openBrowserExtension),
++                    ),
++                  if (Util.isWindows() || (Util.isLinux() && !Util.isFlatpak()))
+                     SettingsItem(
+                       title: context.l10n.launchAtStartup,
+                       child: shad.Switch(
+diff --git a/ui/flutter/lib/util/updater.dart b/ui/flutter/lib/util/updater.dart
+index d742a8eb..13d159cc 100644
+--- a/ui/flutter/lib/util/updater.dart
++++ b/ui/flutter/lib/util/updater.dart
+@@ -32,6 +32,7 @@ enum UpdateChannel {
+ const _channelEnv = String.fromEnvironment('UPDATE_CHANNEL');
+ 
+ UpdateChannel? get updateChannel {
++  if (Util.isFlatpak()) return UpdateChannel.linuxFlathub;
+   for (final channel in UpdateChannel.values) {
+     if (channel.name == _channelEnv) return channel;
+   }
+@@ -50,7 +51,7 @@ String get _updaterBinaryName => 'updater${Util.isWindows() ? '.exe' : ''}';
+ /// treat a missing asset as recoverable; [updateApp] falls back to the release
+ /// page when the helper is unavailable.
+ Future<void> installUpdater() async {
+-  if (!Util.isDesktop()) return;
++  if (!Util.isDesktop() || updateChannel == UpdateChannel.linuxFlathub) return;
+   await Util.installAsset(
+     'assets/exec/$_updaterBinaryName',
+     await Util.homePathJoin(_updaterBinaryName),
+@@ -94,7 +95,7 @@ String localizedReleaseNotes(String fullChangeLog, String languageCode) {
+ 
+ typedef UpdateProgressCallback = void Function(int received, int total);
+ 
+-/// Downloads and applies [versionInfo] using the build-time release channel.
++/// Downloads and applies [versionInfo] using the release channel.
+ /// Store-distributed and unsupported channels safely open the release page.
+ Future<void> updateApp(
+   VersionInfo versionInfo, {
+@@ -121,7 +122,6 @@ Future<void> updateApp(
+     case UpdateChannel.windowsInstaller:
+     case UpdateChannel.windowsPortable:
+     case UpdateChannel.macosDmg:
+-    case UpdateChannel.linuxFlathub:
+     case UpdateChannel.linuxSnap:
+     case UpdateChannel.linuxDeb:
+       final updaterPath = await Util.homePathJoin(_updaterBinaryName);
+@@ -143,6 +143,8 @@ Future<void> updateApp(
+       ]);
+     case UpdateChannel.androidApk:
+       await InstallPlugin.installApk(assetPath);
++    // The sandbox cannot start a host terminal to run flatpak update.
++    case UpdateChannel.linuxFlathub:
+     case UpdateChannel.linuxAppImage:
+     case UpdateChannel.linuxRpm:
+     case UpdateChannel.iosIpa:
+diff --git a/ui/flutter/lib/util/util.dart b/ui/flutter/lib/util/util.dart
+index 3e88406a..8d435540 100644
+--- a/ui/flutter/lib/util/util.dart
++++ b/ui/flutter/lib/util/util.dart
+@@ -86,6 +86,8 @@ class Util {
+     return !kIsWeb && Platform.isWindows;
+   }
+ 
++  static bool isFlatpak() => isLinux() && Platform.environment.containsKey('FLATPAK_ID');
++
+   static bool isMacos() {
+     return !kIsWeb && Platform.isMacOS;
+   }
+diff --git a/ui/flutter/pubspec.lock b/ui/flutter/pubspec.lock
+index bba6a4ea..6d61cc5c 100644
+--- a/ui/flutter/pubspec.lock
++++ b/ui/flutter/pubspec.lock
+@@ -1749,6 +1749,14 @@ packages:
+       url: "https://pub.dev"
+     source: hosted
+     version: "1.2.0"
++  xdg_desktop_portal:
++    dependency: "direct main"
++    description:
++      name: xdg_desktop_portal
++      sha256: "4fae74b6ed63a449d4c796a74265cebdd912c390336dedc06d705142f3b939d7"
++      url: "https://pub.dev"
++    source: hosted
++    version: "0.1.14"
+   xdg_directories:
+     dependency: transitive
+     description:
+diff --git a/ui/flutter/pubspec.yaml b/ui/flutter/pubspec.yaml
+index 89e5dddb..6f9a0c25 100644
+--- a/ui/flutter/pubspec.yaml
++++ b/ui/flutter/pubspec.yaml
+@@ -40,6 +40,7 @@ dependencies:
+   google_fonts: ^6.3.2
+   shadcn_flutter: 0.0.53
+   flutter_riverpod: ^3.0.3
++  xdg_desktop_portal: ^0.1.14
+   dio: ^5.9.0
+   json_annotation: ^4.12.0
+   ffi: ^2.1.3
+diff --git a/ui/flutter/test/app/application/app_notification_controller_test.dart b/ui/flutter/test/app/application/app_notification_controller_test.dart
+index 154479b7..4dc40e6c 100644
+--- a/ui/flutter/test/app/application/app_notification_controller_test.dart
++++ b/ui/flutter/test/app/application/app_notification_controller_test.dart
+@@ -15,12 +15,17 @@ import 'package:gopeed/api/model/resource.dart';
+ import 'package:gopeed/api/model/task.dart' as api_task;
+ import 'package:gopeed/app/application/app_notification_controller.dart';
+ import 'package:gopeed/app/application/app_runtime_controller.dart';
++import 'package:gopeed/app/application/flatpak_notifications.dart';
+ import 'package:gopeed/core/common/api_server_state.dart';
+ import 'package:gopeed/core/common/start_config.dart';
+ import 'package:gopeed/core/common/task_event.dart';
++import 'package:gopeed/util/log_util.dart';
++import 'package:gopeed/util/updater.dart';
++import 'package:xdg_desktop_portal/xdg_desktop_portal.dart';
+ 
+ void main() {
+   TestWidgetsFlutterBinding.ensureInitialized();
++  initLogger();
+   const channel = MethodChannel('dexterous.com/flutter/local_notifications');
+   final calls = <MethodCall>[];
+   var permissionGranted = true;
+@@ -44,9 +49,10 @@ void main() {
+     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, null);
+   });
+ 
+-  Future<ProviderContainer> start({required bool enabled}) async {
++  Future<ProviderContainer> start({required bool enabled, FlatpakNotifications? portal}) async {
+     final container = ProviderContainer(
+       overrides: [
++        flatpakNotificationsProvider.overrideWithValue(portal),
+         appRuntimeControllerProvider.overrideWith(() => _TestRuntimeController(enabled)),
+         appNotificationControllerProvider.overrideWith(() => _TestNotificationController(events.stream)),
+       ],
+@@ -62,6 +68,61 @@ void main() {
+   List<Map<dynamic, dynamic>> shownNotifications() =>
+       calls.where((call) => call.method == 'show').map((call) => call.arguments as Map).toList();
+ 
++  test('only Linux builds on the Flathub channel use the notification portal', () {
++    final container = ProviderContainer();
++    addTearDown(container.dispose);
++    final isFlatpak = Platform.isLinux && Platform.environment.containsKey('FLATPAK_ID');
++    final flathubChannel = isFlatpak || const String.fromEnvironment('UPDATE_CHANNEL') == 'linuxFlathub';
++    expect(updateChannel == UpdateChannel.linuxFlathub, flathubChannel);
++    expect(container.read(flatpakNotificationsProvider) != null, Platform.isLinux && flathubChannel);
++  });
++
++  test('Flatpak routes task notifications and clicks through the portal only', () async {
++    final client = _PortalClient();
++    final portal = FlatpakNotifications(() => client);
++    addTearDown(portal.close);
++    final container = await start(enabled: true, portal: portal);
++    final notifier = container.read(appNotificationControllerProvider.notifier) as _TestNotificationController;
++    final notifications = client.notification;
++
++    for (final id in ['single', 'folder']) {
++      events.add(TaskEvent(type: TaskEventType.done, taskId: id, name: id));
++      await pumpEventQueue();
++    }
++    events.add(const TaskEvent(type: TaskEventType.error, taskId: 'failed', name: 'failed'));
++    await pumpEventQueue();
++    expect(calls, isEmpty);
++    final sent = notifications.sent;
++    expect(sent.map((n) => n.body), ['single', 'folder', 'failed']);
++    expect(sent[0].actions, ['open-file', 'open-folder']);
++    expect(sent[1].actions, ['open-folder']);
++    expect(sent[2].actions, isEmpty);
++    notifications.click(sent[1].id, 'open-file'); // Not offered on a folder.
++    notifications.click(sent[1].id, 'open-folder');
++    notifications.click(sent[0].id, 'open_file'); // Only the portal key is accepted.
++    notifications.click(sent[0].id, 'open-file');
++    notifications.click(sent[2].id, 'default');
++    await pumpEventQueue();
++    expect(notifier.openedFiles, ['/downloads/archive.zip']);
++    expect(notifier.revealedFolders, ['/downloads/torrent-bundle']);
++    expect(notifier.frontedWindow, isTrue);
++  });
++
++  test('Flatpak contains a failed send and can still send the next event', () async {
++    final client = _PortalClient();
++    final portal = FlatpakNotifications(() => client);
++    addTearDown(portal.close);
++    await start(enabled: true, portal: portal);
++    client.notification.fail = true;
++    events.add(const TaskEvent(type: TaskEventType.error, taskId: 'a', name: 'first'));
++    await pumpEventQueue();
++    client.notification.fail = false;
++    events.add(const TaskEvent(type: TaskEventType.error, taskId: 'b', name: 'second'));
++    await pumpEventQueue();
++    expect(client.notification.sent.single.body, 'second');
++    expect(calls, isEmpty);
++  });
++
+   test('macOS requests alerts and sound when download notifications are enabled at startup', () async {
+     await start(enabled: true);
+ 
+@@ -97,6 +158,40 @@ void main() {
+     expect(container.read(appNotificationControllerProvider).requireValue.started, isTrue);
+   });
+ 
++  test('notification initialization failure does not fail controller startup', () async {
++    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
++      calls.add(call);
++      if (call.method == 'initialize') {
++        throw PlatformException(code: 'dbus-error', message: 'org.freedesktop.Notifications unavailable');
++      }
++      return permissionGranted;
++    });
++
++    final container = await start(enabled: true);
++
++    expect(container.read(appNotificationControllerProvider).requireValue.started, isTrue);
++  });
++
++  test('notification show failure is contained and later events still notify', () async {
++    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
++      calls.add(call);
++      if (call.method == 'show') {
++        throw PlatformException(code: 'dbus-error', message: 'org.freedesktop.Notifications unavailable');
++      }
++      return permissionGranted;
++    });
++    final container = await start(enabled: true);
++
++    events.add(const TaskEvent(type: TaskEventType.done, taskId: 'single', name: 'archive.zip'));
++    await pumpEventQueue();
++    expect(container.read(appNotificationControllerProvider).requireValue.started, isTrue);
++    expect(calls.where((call) => call.method == 'show'), hasLength(1));
++
++    events.add(const TaskEvent(type: TaskEventType.error, taskId: 'single', name: 'failed.zip'));
++    await pumpEventQueue();
++    expect(calls.where((call) => call.method == 'show'), hasLength(2));
++  });
++
+   test('terminal task events notify once after enabling and stop after disabling', () async {
+     final container = await start(enabled: false);
+     final runtime = container.read(appRuntimeControllerProvider.notifier) as _TestRuntimeController;
+@@ -345,3 +440,37 @@ class _TestRuntimeController extends AppRuntimeController {
+     downloaderConfig: DownloaderConfig()..extra.desktopNotification = enabled,
+   );
+ }
++
++class _PortalClient extends Fake implements XdgDesktopPortalClient {
++  @override
++  final _NotificationPortal notification = _NotificationPortal();
++
++  @override
++  Future<void> close() => notification.events.close();
++}
++
++class _NotificationPortal extends Fake implements XdgNotificationPortal {
++  final events = StreamController<XdgNotificationActionInvokedEvent>();
++  final sent = <({String id, String? body, List<String> actions})>[];
++  bool fail = false;
++
++  @override
++  Stream<XdgNotificationActionInvokedEvent> get actionInvoked => events.stream;
++
++  void click(String id, String action) => events.add(XdgNotificationActionInvokedEvent(id, action));
++
++  @override
++  Future<void> addNotification(
++    String id, {
++    String? title,
++    String? body,
++    XdgNotificationIcon? icon,
++    XdgNotificationPriority? priority,
++    String? defaultAction,
++    List<XdgNotificationButton> buttons = const [],
++  }) async {
++    if (fail) throw StateError('portal unavailable');
++    expect(defaultAction, 'default');
++    sent.add((id: id, body: body, actions: buttons.map((b) => b.action).toList()));
++  }
++}
